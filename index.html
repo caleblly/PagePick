@@ -44,6 +44,13 @@ header .active{color:#0069cf;background:#e6f1ff}
 .entry.chosen{background:#e8f2ff;border-radius:10px;color:#0058bf}
 .entry.failed small{color:#ac4118}
 #emptyQueue{color:#575962;font-size:13px}
+#mergePanel{background:#f0f6ff;padding:14px;border-radius:16px;margin:14px 0}
+#mergePanel summary{color:#075da9;font-weight:700;cursor:pointer}
+#mergeList{max-height:360px;overflow:auto;margin:10px 0}
+#mergeList>div{background:white;padding:10px;border-radius:11px;margin:6px 0;overflow-wrap:anywhere}
+#mergePanel button:not(.blue){width:auto;padding:7px 10px;margin:4px 5px 0 0;font-size:14px}
+#mergePanel input{background:white;border:1px solid #dbe6f4}
+#mergeList input{width:100%;margin:6px 0 0}
 #batchBox{margin:12px 0;padding-bottom:6px;border-bottom:1px solid #0001}
 #batchText{overflow-wrap:anywhere}
 #desk{padding:18px 22px;background:white;border-radius:18px;margin:0 0 18px;box-shadow:0 4px 22px #17396308}#desk strong{font-size:19px;color:#164377}#desk progress{width:100%;accent-color:#0879eb;height:12px}#desk small{white-space:pre-line;line-height:1.7}#desk summary{cursor:pointer}#desk button{width:auto;padding:8px 14px;margin:5px 6px 0 0}#deskHead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}#percent{font-size:24px;color:#0674d9;font-weight:700}#checkList{max-height:220px;overflow:auto}#shelf{width:100%}</style><style>
@@ -81,6 +88,13 @@ header .active{color:#0069cf;background:#e6f1ff}
 <span id="fileAction" hidden>继续添加文件</span>
 <span id="fileGuide">TXT · HTML · DOCX · EPUB<br>单个文件最多 80 MB</span>
 </label><input hidden type="file" id="file" multiple accept=".txt,.html,.htm,.docx,.epub">
+<details id="mergePanel" hidden><summary id="mergeHeading">合并为一本 EPUB</summary>
+<small>每个 HTML / HTM 文件生成一章。默认按文件名数字顺序排列，可修改章名和顺序。仅读取导入时的原文，不翻译，不保留图片和网页样式。</small>
+<label>合集书名<input id="mergeTitle" placeholder="我的阅读合集" maxlength="150"></label>
+<label>作者（选填）<input id="mergeAuthor" maxlength="120"></label>
+<button id="mergeSort">按文件名排序</button><button id="mergeReset">按导入顺序</button>
+<div id="mergeList"></div><small role="status" id="mergeInfo"></small>
+<button class="blue" id="mergeSave">合并并下载 EPUB</button></details>
 <div id="queue" hidden><div id="fileList"></div><button id="emptyQueue">清空列表</button></div>
 <small id="importInfo"  role="status" style="color:#0866bd"></small><small>预览仅显示提取的文字。原版保留效果请在下载后查看。</small>
 <label for="target">输出格式</label><select id="target"><option value="epub">EPUB · Kindle 推送</option><option value="txt">TXT · 纯文本</option><option value="docx">DOCX · Word 文档</option><option value="html">HTML · 网页阅读</option></select>
@@ -1701,7 +1715,87 @@ function stash(){
  if(!active)return
  Object.assign(active,{prefs:preferences(),title:$('book').value,author:$('author').value,source:snapshot(),original,translated,ai:usingAI(),pic:$('cover').files[0]||null,index:$('toc').selectedIndex,session})
 }
+
+let mergeItems=[],customOrder=false
+function mergeSortByName(){
+ mergeItems.sort((a,b)=>a.f.name.localeCompare(b.f.name,'zh-CN',{numeric:true,sensitivity:'base'}))
+}
+function syncMerge(){
+ const html=queue.filter(q=>!q.error&&/\.html?$/i.test(q.f.name))
+ const existing=mergeItems.filter(q=>html.includes(q))
+ if(!existing.length){
+  customOrder=false
+  if(!html.length)$('mergeTitle').value=$('mergeAuthor').value=''
+ }
+ for(const q of html)if(q.chapterLabel===undefined){
+  const first=q.initial.split('\n',1)[0].trim()
+  q.chapterLabel=(/^#+\s+/.test(first)?first.replace(/^#+\s+/,''):q.htmlTitle)||q.f.name.replace(/\.html?$/i,'')
+ }
+ mergeItems=[...existing,...html.filter(q=>!existing.includes(q))]
+ if(!customOrder)mergeSortByName()
+ const panel=$('mergePanel')
+ if(panel.hidden&&html.length>=2)panel.open=true
+ panel.hidden=html.length<2
+ if(!panel.hidden)showMerge()
+}
+function showMerge(){
+ const list=$('mergeList'),count=mergeItems.length
+ $('mergeHeading').textContent='合并为一本 EPUB · '+count+' 章'
+ const skipped=queue.length-count
+ $('mergeInfo').textContent='目录共 '+count+' 章'+(skipped?'，未包含 '+skipped+' 个非网页或导入失败项':'')+'。'
+ list.replaceChildren()
+ mergeItems.forEach((q,i)=>{
+  const line=document.createElement('div'),file=document.createElement('small'),title=document.createElement('input')
+  file.textContent=(i+1)+' · '+q.f.name
+  title.value=q.chapterLabel;title.placeholder='默认使用文件名';title.setAttribute('aria-label','第 '+(i+1)+' 章标题')
+  title.oninput=()=>q.chapterLabel=title.value
+  line.append(file,title)
+  for(const d of [-1,1]){
+   const b=document.createElement('button')
+   b.textContent=d<0?'↑ 上移':'↓ 下移'
+   b.disabled=i+d<0||i+d>=count
+   b.onclick=()=>{
+    if(loading||$('file').disabled)return
+    customOrder=true
+    mergeItems.splice(i,1);mergeItems.splice(i+d,0,q);showMerge()
+    list.children[i+d].scrollIntoView({block:'nearest'})
+   }
+   line.append(b)
+  }
+  list.append(line)
+ })
+}
+$('mergeSort').onclick=()=>{if(loading||$('file').disabled)return;customOrder=false;mergeSortByName();showMerge()}
+$('mergeReset').onclick=()=>{if(loading||$('file').disabled)return;customOrder=true;mergeItems.sort((a,b)=>queue.indexOf(a)-queue.indexOf(b));showMerge()}
+function mergeChapter(q){
+ const lines=q.initial.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
+ const name=q.chapterLabel.trim()||q.f.name.replace(/\.html?$/i,'')
+ if(lines.length>1&&/^#+\s+/.test(lines[0]))lines.shift()
+ const rows=lines.map(line=>{
+  const text=line.replace(/^#+\s+/,'')
+  return /\p{Script=Han}/u.test(text)?['',text]:[text,'']
+ })
+ if(!rows.length)throw Error('未读取到正文 · '+q.f.name)
+ return {name,rows}
+}
+$('mergeSave').onclick=async()=>{
+ if(loading||$('file').disabled||mergeItems.length<2)return
+ const info=$('mergeInfo'),title=$('mergeTitle').value.trim()||'我的阅读合集',author=$('mergeAuthor').value.trim()
+ lockQueue(true)
+ try{
+  info.textContent='正在合并 '+mergeItems.length+' 章…'
+  const data=mergeItems.map(mergeChapter)
+  const blob=epub(title,author,await artwork(title,null,author),data,false)
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(blob)
+  a.download=Array.from(title.replace(/[\x00-\x1f\\/:*?"<>|]/g,'_')).slice(0,100).join('')+'.epub'
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+  info.textContent='已生成 '+a.download+' · '+data.length+' 章，请查看下载列表。'+(queue.length>data.length?'已排除 '+(queue.length-data.length)+' 个文件。':'')
+ }catch(e){info.textContent='合并失败 · '+e.message}
+ finally{lockQueue(false)}
+}
 function displayQueue(){
+ syncMerge()
  const good=queue.filter(q=>!q.error)
  $('queue').hidden=!queue.length
  $('batchBox').hidden=good.length<2
@@ -1760,7 +1854,7 @@ $('emptyQueue').onclick=()=>{
 }
 function lockQueue(on){
  loading=on
- for(const id of ['file','withAI','download','save','batch','target','translate','emptyQueue','cover','book','author','src','resume'])$(id).disabled=on
+ for(const id of ['mergeSave','mergeSort','mergeReset','mergeTitle','mergeAuthor','file','withAI','download','save','batch','target','translate','emptyQueue','cover','book','author','src','resume'])$(id).disabled=on
 }
 $('file').onchange=run(async()=>{
  const files=Array.from(dropped||$('file').files);dropped=null
@@ -1779,7 +1873,7 @@ $('file').onchange=run(async()=>{
    const data=organize(s),sample=s.split('\n').filter(x=>x.trim()&&!pageNumber(x)&&!x.startsWith('#')).slice(0,10)
    const kind=sample.length>=2&&sample.every((l,i)=>/\p{Script=Han}/u.test(l)===!!(i%2))?'both':/\p{Script=Han}/u.test(sample[0])?'zh':'en'
    const source={src:s,kind}
-   const q={f,title,author,source,initial:s,initialKind:kind,paths:stats.paths,issue:stats.issue,original:source,ai:(firstAI||kind==='both'&&/\.txt$/i.test(f.name))&&files.length===1,fallback:stats.fallback,total:data.reduce((n,c)=>n+c.rows.length,0)}
+   const q={f,title,author,source,htmlTitle:stats.htmlTitle,initial:s,initialKind:kind,paths:stats.paths,issue:stats.issue,original:source,ai:(firstAI||kind==='both'&&/\.txt$/i.test(f.name))&&files.length===1,fallback:stats.fallback,total:data.reduce((n,c)=>n+c.rows.length,0)}
    queue.push(q);first??=q
   }catch(e){queue.push({f,error:'导入失败 · '+e.message})}
  }
@@ -1846,7 +1940,15 @@ async function readSource(f){
  if(f.size>80000000)throw Error('请选择 80 MB 以内的文件')
  let stats={fallback:0,paths:[],issue:''},ext=f.name.split('.').pop().toLowerCase(),s='',title=f.name.replace(/\.[^.]+$/,''),author=''
  if(ext==='txt'){let b=await f.arrayBuffer();s=dec(b);if(s.includes('�'))s=new TextDecoder('gb18030').decode(b)}
- else if(/^html?$/.test(ext))s=extract(await f.text(),true)
+ else if(/^html?$/.test(ext)){
+  const bytes=await f.arrayBuffer()
+  let raw=dec(bytes)
+  if(raw.includes('�')&&/charset\s*=\s*["']?(gbk|gb2312|gb18030)/i.test(raw.slice(0,2048)))raw=new TextDecoder('gb18030').decode(bytes)
+  const template=document.createElement('template')
+  template.innerHTML=raw.match(/<title\b[^>]*>[\s\S]*?<\/title\s*>/i)?.[0]||''
+  stats.htmlTitle=template.content.textContent.trim().replace(/\s+/g,' ')
+  s=extract(raw,true)
+ }
  else if(ext==='docx'||ext==='epub'){
  let read=await unzip(f)
  if(ext==='docx')s=all(xml(await read('word/document.xml')),'p').map(p=>all(p,'t').map(t=>t.textContent).join('')).join('\n')
